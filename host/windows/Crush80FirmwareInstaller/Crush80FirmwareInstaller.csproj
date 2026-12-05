@@ -11,8 +11,12 @@
         <ApplicationManifest>app.manifest</ApplicationManifest>
         <Version>1.0.0</Version>
         <Authors>Wobkey Crush 80 Community</Authors>
-        <Description>Configurable USB OTA firmware installer and SignalRGB plugin manager for the Wobkey Crush 80.</Description>
+        <Description>Configurable USB OTA firmware installer, VIA keymap backup manager, and SignalRGB plugin manager for the Wobkey Crush 80.</Description>
     </PropertyGroup>
+
+    <ItemGroup>
+        <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.0" />
+    </ItemGroup>
 
     <ItemGroup>
         <None Update="firmware-catalog.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />

@@ -124,7 +124,7 @@
                     </Grid.ColumnDefinitions>
                     <StackPanel>
                         <TextBlock x:Name="ProductNameTextBlock" Text="Wobkey Crush 80 Firmware &amp; SignalRGB Toolbox" Foreground="White" FontSize="24" FontWeight="SemiBold" />
-                        <TextBlock x:Name="SubtitleTextBlock" Text="Firmware OTA flasher and SignalRGB custom plugin manager" Foreground="#AFC0E8" FontSize="13" Margin="0,4,0,0" />
+                        <TextBlock x:Name="SubtitleTextBlock" Text="Firmware OTA flasher, VIA keymap backup/restore, and SignalRGB plugin manager" Foreground="#AFC0E8" FontSize="13" Margin="0,4,0,0" />
                     </StackPanel>
                     <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                         <Button x:Name="OpenFolderButton" Style="{StaticResource SecondaryButton}" Content="Open app folder" Click="OpenFolderButton_Click" Margin="0,0,10,0" />
@@ -136,6 +136,7 @@
                 <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,16,0,0">
                     <RadioButton x:Name="FirmwareNavTab" GroupName="NavTabs" Content="Firmware Installation" Style="{StaticResource NavTabButton}" IsChecked="True" Checked="NavTab_Checked" />
                     <RadioButton x:Name="SignalRgbNavTab" GroupName="NavTabs" Content="SignalRGB Plugin Management" Style="{StaticResource NavTabButton}" Checked="NavTab_Checked" />
+                    <RadioButton x:Name="ViaBackupNavTab" GroupName="NavTabs" Content="VIA Keymap Backup" Style="{StaticResource NavTabButton}" Checked="NavTab_Checked" />
                 </StackPanel>
             </Grid>
         </Border>
@@ -186,6 +187,7 @@
                             <StackPanel>
                                 <TextBlock Text="3  Install update" FontSize="18" FontWeight="SemiBold" />
                                 <TextBlock x:Name="SupportMessageTextBlock" TextWrapping="Wrap" Foreground="{StaticResource MutedBrush}" Margin="0,5,0,14" />
+                                <CheckBox x:Name="AutoBackupViaCheckBox" Content="Automatically back up VIA keymap &amp; RGB settings before flashing" IsChecked="True" Margin="0,0,0,10" />
                                 <CheckBox x:Name="ConfirmationCheckBox" Content="I understand that interrupting a firmware update may require recovery." Click="ConfirmationCheckBox_Click" Margin="0,0,0,16" />
                                 <ProgressBar x:Name="FlashProgressBar" Height="10" Minimum="0" Maximum="100" Value="0" Foreground="{StaticResource AccentBrush}" Background="#E8ECF5" />
                                 <Grid Margin="0,8,0,18">
@@ -466,6 +468,203 @@
                             <StackPanel>
                                 <TextBlock Text="SignalRGB Activity" FontSize="18" FontWeight="SemiBold" />
                                 <TextBox x:Name="SignalRgbLogTextBox" Margin="0,12,0,0" Height="190" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" BorderThickness="0" Background="#F7F9FC" Padding="12" FontFamily="Consolas" FontSize="12" Foreground="#334155" />
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </Grid>
+            </ScrollViewer>
+
+            <!-- PAGE 3: VIA Keymap Backup & Restore -->
+            <ScrollViewer x:Name="ViaBackupPage" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+                <Grid Margin="30,24">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="1.25*" />
+                        <ColumnDefinition Width="18" />
+                        <ColumnDefinition Width="0.9*" />
+                    </Grid.ColumnDefinitions>
+
+                    <!-- Left Column: Create Backup & Saved Backups List -->
+                    <StackPanel Grid.Column="0">
+                        <!-- Create Backup Card -->
+                        <Border Style="{StaticResource Card}" Margin="0,0,0,18">
+                            <StackPanel>
+                                <TextBlock Text="Create VIA Backup" FontSize="18" FontWeight="SemiBold" />
+                                <TextBlock Text="Read all keymap layers and RGB settings over the VIA HID interface and store them in the local SQLite database." TextWrapping="Wrap" Foreground="{StaticResource MutedBrush}" Margin="0,4,0,14" />
+
+                                <Grid Margin="0,0,0,10">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="12" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+
+                                    <StackPanel Grid.Column="0">
+                                        <TextBlock Text="Backup Name (optional)" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource MutedBrush}" Margin="0,0,0,4" />
+                                        <TextBox x:Name="ViaBackupNameTextBox" Height="36" Padding="10,7" VerticalContentAlignment="Center" BorderBrush="#CBD5E1" />
+                                    </StackPanel>
+
+                                    <StackPanel Grid.Column="2">
+                                        <TextBlock Text="Notes (optional)" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource MutedBrush}" Margin="0,0,0,4" />
+                                        <TextBox x:Name="ViaBackupNotesTextBox" Height="36" Padding="10,7" VerticalContentAlignment="Center" BorderBrush="#CBD5E1" />
+                                    </StackPanel>
+                                </Grid>
+
+                                <ProgressBar x:Name="ViaProgressBar" Height="10" Minimum="0" Maximum="100" Value="0" Foreground="{StaticResource AccentBrush}" Background="#E8ECF5" Margin="0,6,0,0" />
+                                <Grid Margin="0,8,0,14">
+                                    <TextBlock x:Name="ViaProgressStatusTextBlock" Text="Ready" Foreground="{StaticResource MutedBrush}" />
+                                    <TextBlock x:Name="ViaProgressPercentTextBlock" Text="0%" HorizontalAlignment="Right" FontWeight="SemiBold" />
+                                </Grid>
+
+                                <WrapPanel>
+                                    <Button x:Name="ViaBackupButton" Style="{StaticResource PrimaryButton}" Content="Back up keyboard now" Click="ViaBackupButton_Click" IsEnabled="False" MinWidth="175" Margin="0,0,10,0" />
+                                    <Button x:Name="ViaImportButton" Style="{StaticResource SecondaryButton}" Content="Import JSON…" Click="ViaImportButton_Click" Margin="0,0,10,0" />
+                                    <Button x:Name="ViaCancelButton" Style="{StaticResource SecondaryButton}" Content="Cancel" Click="ViaCancelButton_Click" Visibility="Collapsed" />
+                                </WrapPanel>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Saved Backups Card -->
+                        <Border Style="{StaticResource Card}">
+                            <StackPanel>
+                                <Grid Margin="0,0,0,14">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel>
+                                        <TextBlock Text="Saved Backups" FontSize="18" FontWeight="SemiBold" />
+                                        <TextBlock x:Name="ViaBackupCountTextBlock" Text="0 backup(s) stored in local database" Foreground="{StaticResource MutedBrush}" Margin="0,3,0,0" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Button x:Name="OpenViaDbFolderButton" Style="{StaticResource SecondaryButton}" Content="Open DB folder" Click="OpenViaDbFolderButton_Click" />
+                                    </StackPanel>
+                                </Grid>
+
+                                <Border x:Name="ViaEmptyStateBorder" Background="#F8FAFC" BorderBrush="#E2E8F0" BorderThickness="1" CornerRadius="10" Padding="18" Visibility="Visible">
+                                    <TextBlock Text="No VIA backups saved yet. Connect your keyboard via USB and click 'Back up keyboard now', or import a via_backup.py JSON file." TextWrapping="Wrap" Foreground="{StaticResource MutedBrush}" FontSize="12" />
+                                </Border>
+
+                                <ItemsControl x:Name="ViaBackupsItemsControl">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate DataType="{x:Type local:ViaBackupRecord}">
+                                            <Border BorderBrush="#E2E8F0" BorderThickness="1" CornerRadius="10" Padding="16" Margin="0,0,0,12" Background="#FAFAFA">
+                                                <Grid>
+                                                    <Grid.RowDefinitions>
+                                                        <RowDefinition Height="Auto" />
+                                                        <RowDefinition Height="Auto" />
+                                                        <RowDefinition Height="Auto" />
+                                                        <RowDefinition Height="Auto" />
+                                                    </Grid.RowDefinitions>
+
+                                                    <!-- Header: Name, Source Badge, Timestamp -->
+                                                    <Grid Grid.Row="0">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="*" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <WrapPanel VerticalAlignment="Center">
+                                                            <TextBlock Text="{Binding Name}" FontSize="15" FontWeight="SemiBold" Margin="0,0,10,0" />
+                                                            <Border CornerRadius="4" Padding="6,2" VerticalAlignment="Center">
+                                                                <Border.Style>
+                                                                    <Style TargetType="Border">
+                                                                        <Setter Property="Background" Value="#DCFCE7" />
+                                                                        <Style.Triggers>
+                                                                            <DataTrigger Binding="{Binding Source}" Value="pre-flash">
+                                                                                <Setter Property="Background" Value="#FEF3C7" />
+                                                                            </DataTrigger>
+                                                                            <DataTrigger Binding="{Binding Source}" Value="imported">
+                                                                                <Setter Property="Background" Value="#E0E7FF" />
+                                                                            </DataTrigger>
+                                                                        </Style.Triggers>
+                                                                    </Style>
+                                                                </Border.Style>
+                                                                <TextBlock Text="{Binding SourceBadgeText}" FontSize="10" FontWeight="Bold">
+                                                                    <TextBlock.Style>
+                                                                        <Style TargetType="TextBlock">
+                                                                            <Setter Property="Foreground" Value="#15803D" />
+                                                                            <Style.Triggers>
+                                                                                <DataTrigger Binding="{Binding Source}" Value="pre-flash">
+                                                                                    <Setter Property="Foreground" Value="#B45309" />
+                                                                                </DataTrigger>
+                                                                                <DataTrigger Binding="{Binding Source}" Value="imported">
+                                                                                    <Setter Property="Foreground" Value="#3730A3" />
+                                                                                </DataTrigger>
+                                                                            </Style.Triggers>
+                                                                        </Style>
+                                                                    </TextBlock.Style>
+                                                                </TextBlock>
+                                                            </Border>
+                                                        </WrapPanel>
+                                                        <TextBlock Grid.Column="1" Text="{Binding CreatedAtLocalFormatted}" FontSize="12" Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center" />
+                                                    </Grid>
+
+                                                    <!-- Details -->
+                                                    <TextBlock Grid.Row="1" Text="{Binding DetailsSummary}" TextWrapping="Wrap" Foreground="{StaticResource MutedBrush}" FontSize="12" Margin="0,6,0,4" />
+
+                                                    <!-- Optional Notes -->
+                                                    <TextBlock Grid.Row="2" Text="{Binding Notes}" TextWrapping="Wrap" Foreground="#475569" FontSize="12" FontStyle="Italic" Margin="0,2,0,8" Visibility="{Binding HasNotes, Converter={x:Static local:BooleanToVisibilityConverter.Instance}}" />
+
+                                                    <!-- Action buttons -->
+                                                    <WrapPanel Grid.Row="3" Margin="0,6,0,0">
+                                                        <Button Style="{StaticResource PrimaryButton}" Content="Restore to keyboard" Click="ViaRestoreBackupButton_Click" Tag="{Binding}" Padding="12,6" FontSize="12" Margin="0,0,8,0" />
+                                                        <Button Style="{StaticResource SecondaryButton}" Content="Export JSON" Click="ViaExportBackupButton_Click" Tag="{Binding}" Padding="12,6" FontSize="12" Margin="0,0,8,0" />
+                                                        <Button Style="{StaticResource SecondaryButton}" Content="Rename" Click="ViaRenameBackupButton_Click" Tag="{Binding}" Padding="12,6" FontSize="12" Margin="0,0,8,0" />
+                                                        <Button Style="{StaticResource DangerOutlineButton}" Content="Delete" Click="ViaDeleteBackupButton_Click" Tag="{Binding}" Padding="12,6" FontSize="12" />
+                                                    </WrapPanel>
+                                                </Grid>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+
+                    <!-- Right Column: VIA Device Status, Guide & Activity Log -->
+                    <StackPanel Grid.Column="2">
+                        <!-- VIA Device Status Card -->
+                        <Border Style="{StaticResource Card}" Margin="0,0,0,18">
+                            <StackPanel>
+                                <TextBlock Text="VIA Interface Status" FontSize="18" FontWeight="SemiBold" />
+                                <TextBlock Text="Matched on VID 0x320F, PID 0x5055, Usage Page 0xFF60 (Interface 1)." Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" Margin="0,5,0,14" />
+
+                                <Border x:Name="ViaDeviceStatusBorder" Background="#FFF5E6" BorderBrush="#FED7AA" BorderThickness="1" CornerRadius="8" Padding="14">
+                                    <StackPanel>
+                                        <TextBlock x:Name="ViaDeviceStatusTextBlock" Text="Searching for VIA interface…" FontWeight="SemiBold" />
+                                        <TextBlock x:Name="ViaDeviceDetailsTextBlock" Text="Connect with a wired USB cable." TextWrapping="Wrap" Foreground="{StaticResource MutedBrush}" Margin="0,4,0,0" />
+                                    </StackPanel>
+                                </Border>
+
+                                <Border x:Name="ViaSignalRgbWarningBorder" Background="#FEF3C7" BorderBrush="#FDE68A" BorderThickness="1" CornerRadius="8" Padding="12" Margin="0,12,0,0" Visibility="Collapsed">
+                                    <TextBlock Text="SignalRGB is currently running. Close SignalRGB (and any VIA web tab) before backing up or restoring to ensure exclusive HID access." TextWrapping="Wrap" Foreground="#92400E" FontSize="12" />
+                                </Border>
+
+                                <Button x:Name="ViaRefreshDeviceButton" Style="{StaticResource SecondaryButton}" Content="Refresh VIA device" Click="ViaRefreshDeviceButton_Click" Margin="0,14,0,0" HorizontalAlignment="Left" />
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Quick Guide Card -->
+                        <Border Style="{StaticResource Card}" Margin="0,0,0,18">
+                            <StackPanel>
+                                <TextBlock Text="Storage &amp; Compatibility" FontSize="18" FontWeight="SemiBold" />
+                                <StackPanel Margin="0,10,0,0">
+                                    <TextBlock Text="1. Local SQLite Database" FontWeight="SemiBold" FontSize="13" />
+                                    <TextBlock x:Name="ViaDbPathTextBlock" Text="Backups are stored in %LocalAppData%\Crush80FirmwareInstaller\via_backups.db so they persist across installer upgrades." TextWrapping="Wrap" Foreground="{StaticResource MutedBrush}" FontSize="12" Margin="0,2,0,10" />
+
+                                    <TextBlock Text="2. Diff-Only Restore + Verification" FontWeight="SemiBold" FontSize="13" />
+                                    <TextBlock Text="Restore writes only changed keycodes (including disabled keys), commits via VIA save (0x09), and reads back every byte to verify." TextWrapping="Wrap" Foreground="{StaticResource MutedBrush}" FontSize="12" Margin="0,2,0,10" />
+
+                                    <TextBlock Text="3. JSON Interoperability" FontWeight="SemiBold" FontSize="13" />
+                                    <TextBlock Text="Exported JSON files are 100% compatible with host/linux/via_backup.py. usevia.app .layout.json files are not supported." TextWrapping="Wrap" Foreground="{StaticResource MutedBrush}" FontSize="12" Margin="0,2,0,0" />
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- VIA Activity Log Card -->
+                        <Border Style="{StaticResource Card}">
+                            <StackPanel>
+                                <TextBlock Text="VIA Activity" FontSize="18" FontWeight="SemiBold" />
+                                <TextBox x:Name="ViaLogTextBox" Margin="0,12,0,0" Height="210" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" BorderThickness="0" Background="#F7F9FC" Padding="12" FontFamily="Consolas" FontSize="12" Foreground="#334155" />
                             </StackPanel>
                         </Border>
                     </StackPanel>
