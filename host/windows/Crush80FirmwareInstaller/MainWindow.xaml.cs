@@ -25,19 +25,32 @@ public partial class MainWindow : Window
     private readonly ObservableCollection<SignalRgbPluginViewModel> _pluginViewModels = [];
     private readonly ObservableCollection<InstalledPluginFileInfo> _installedFiles = [];
 
+    // VIA Backup state
+    private readonly ViaBackupStore _viaBackupStore = new();
+    private readonly ObservableCollection<ViaBackupRecord> _viaBackups = [];
+    private HidDeviceInfo? _viaDeviceInfo;
+    private CancellationTokenSource? _viaCancellation;
+
     public MainWindow()
     {
         InitializeComponent();
         PluginsItemsControl.ItemsSource = _pluginViewModels;
         InstalledFilesItemsControl.ItemsSource = _installedFiles;
-        Loaded += async (_, _) => await LoadCatalogAsync();
+        ViaBackupsItemsControl.ItemsSource = _viaBackups;
+        ViaDbPathTextBlock.Text = $"Backups are stored in {_viaBackupStore.DatabasePath} so they persist across installer upgrades.";
+        Loaded += async (_, _) =>
+        {
+            LoadViaBackups();
+            await LoadCatalogAsync();
+            await RefreshViaDeviceAsync();
+        };
     }
 
     #region Navigation & General Actions
 
     private void NavTab_Checked(object sender, RoutedEventArgs e)
     {
-        if (FirmwarePage == null || SignalRgbPage == null)
+        if (FirmwarePage == null || SignalRgbPage == null || ViaBackupPage == null)
         {
             return;
         }
@@ -46,14 +59,25 @@ public partial class MainWindow : Window
         {
             FirmwarePage.Visibility = Visibility.Visible;
             SignalRgbPage.Visibility = Visibility.Collapsed;
+            ViaBackupPage.Visibility = Visibility.Collapsed;
             FooterNoticeTextBlock.Text = "Recovery: if a firmware update fails, reconnect by USB and flash a valid firmware image again.";
         }
         else if (SignalRgbNavTab.IsChecked == true)
         {
             FirmwarePage.Visibility = Visibility.Collapsed;
             SignalRgbPage.Visibility = Visibility.Visible;
+            ViaBackupPage.Visibility = Visibility.Collapsed;
             FooterNoticeTextBlock.Text = "SignalRGB: custom plugins require the patched firmware for hardware VIA hue control.";
             RefreshSignalRgbStatus();
+        }
+        else if (ViaBackupNavTab.IsChecked == true)
+        {
+            FirmwarePage.Visibility = Visibility.Collapsed;
+            SignalRgbPage.Visibility = Visibility.Collapsed;
+            ViaBackupPage.Visibility = Visibility.Visible;
+            FooterNoticeTextBlock.Text = "VIA Backup: close SignalRGB and usevia.app before backing up or restoring to ensure exclusive HID access.";
+            LoadViaBackups();
+            _ = RefreshViaDeviceAsync();
         }
     }
 
@@ -227,10 +251,26 @@ public partial class MainWindow : Window
             return;
         }
 
+        var shouldAutoBackup = AutoBackupViaCheckBox.IsChecked.GetValueOrDefault();
+        if (shouldAutoBackup && SignalRgbManager.IsSignalRgbRunning(out _))
+        {
+            var sigWarning = MessageBox.Show(
+                this,
+                "SignalRGB is currently running. Simultaneous HID access can interfere with VIA backup and flashing.\n\nClose SignalRGB first for best reliability, or click Yes to continue anyway.",
+                "SignalRGB is running",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Warning,
+                MessageBoxResult.No);
+            if (sigWarning != MessageBoxResult.Yes)
+            {
+                return;
+            }
+        }
+
+        _flashCancellation = new CancellationTokenSource();
         SetBusy(true);
         FlashProgressBar.Value = 0;
         ProgressPercentTextBlock.Text = "0%";
-        _flashCancellation = new CancellationTokenSource();
         AppendLog($"Starting {_selectedRelease.DisplayName} update.");
 
         var progress = new Progress<FlashProgress>(value =>
@@ -244,6 +284,20 @@ public partial class MainWindow : Window
 
         try
         {
+            if (shouldAutoBackup)
+            {
+                var proceed = await TryAutoBackupBeforeFlashAsync(_selectedTarget, _selectedRelease, _flashCancellation.Token);
+                if (!proceed)
+                {
+                    ProgressStatusTextBlock.Text = "Update aborted before flashing.";
+                    AppendLog("Firmware update aborted by user after VIA auto-backup did not complete.");
+                    return;
+                }
+
+                FlashProgressBar.Value = 0;
+                ProgressPercentTextBlock.Text = "0%";
+            }
+
             var result = await new OtaFlasher().FlashAsync(
                 _deviceInfo,
                 _selectedTarget,
@@ -282,6 +336,7 @@ public partial class MainWindow : Window
             SetBusy(false);
             _deviceInfo = null;
             await RefreshDeviceAsync();
+            await RefreshViaDeviceAsync();
         }
     }
 
@@ -298,7 +353,8 @@ public partial class MainWindow : Window
             return;
         }
 
-        var result = MessageBox.Show(this, "A firmware update is active. Cancel it and close the installer?", "Update in progress", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No);
+        var activeOperation = _flashCancellation is not null ? "firmware update" : "VIA backup/restore";
+        var result = MessageBox.Show(this, $"A {activeOperation} is active. Cancel it and close the installer?", "Operation in progress", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No);
         if (result != MessageBoxResult.Yes)
         {
             e.Cancel = true;
@@ -306,6 +362,7 @@ public partial class MainWindow : Window
         }
 
         _flashCancellation?.Cancel();
+        _viaCancellation?.Cancel();
     }
 
     private void SetBusy(bool busy)
@@ -315,9 +372,20 @@ public partial class MainWindow : Window
         ReloadButton.IsEnabled = !busy;
         RefreshButton.IsEnabled = !busy;
         OpenFolderButton.IsEnabled = !busy;
+        AutoBackupViaCheckBox.IsEnabled = !busy;
         ConfirmationCheckBox.IsEnabled = !busy;
-        CancelButton.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
+        FirmwareNavTab.IsEnabled = !busy;
+        SignalRgbNavTab.IsEnabled = !busy;
+        ViaBackupNavTab.IsEnabled = !busy;
+        CancelButton.Visibility = busy && _flashCancellation is not null ? Visibility.Visible : Visibility.Collapsed;
+        ViaCancelButton.Visibility = busy && _viaCancellation is not null ? Visibility.Visible : Visibility.Collapsed;
+        ViaImportButton.IsEnabled = !busy;
+        ViaRefreshDeviceButton.IsEnabled = !busy;
+        ViaBackupsItemsControl.IsEnabled = !busy;
+        ViaBackupNameTextBox.IsEnabled = !busy;
+        ViaBackupNotesTextBox.IsEnabled = !busy;
         UpdateFlashAvailability();
+        UpdateViaAvailability();
     }
 
     private void UpdateFlashAvailability()
@@ -713,6 +781,614 @@ public partial class MainWindow : Window
     {
         SignalRgbLogTextBox.AppendText($"[{DateTime.Now:HH:mm:ss}] {message}{Environment.NewLine}");
         SignalRgbLogTextBox.ScrollToEnd();
+    }
+
+    #endregion
+
+    #region VIA Keymap Backup & Restore Page
+
+    private void UpdateViaAvailability()
+    {
+        ViaBackupButton.IsEnabled = !_busy && _viaDeviceInfo is not null;
+    }
+
+    private void LoadViaBackups()
+    {
+        try
+        {
+            var records = _viaBackupStore.ListBackups();
+            _viaBackups.Clear();
+            foreach (var record in records)
+            {
+                _viaBackups.Add(record);
+            }
+
+            ViaBackupCountTextBlock.Text = $"{_viaBackups.Count} backup{(_viaBackups.Count == 1 ? "" : "s")} stored in local database";
+            ViaEmptyStateBorder.Visibility = _viaBackups.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        }
+        catch (Exception ex)
+        {
+            AppendViaLog($"Database error: {ex.Message}");
+            MessageBox.Show(this, $"Unable to load VIA backups database:\n{ex.Message}", "Database Error", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    private async Task RefreshViaDeviceAsync()
+    {
+        if (_busy)
+        {
+            return;
+        }
+
+        var signalRgbRunning = SignalRgbManager.IsSignalRgbRunning(out _);
+        ViaSignalRgbWarningBorder.Visibility = signalRgbRunning ? Visibility.Visible : Visibility.Collapsed;
+
+        ViaDeviceStatusBorder.Background = new SolidColorBrush(Color.FromRgb(255, 247, 237));
+        ViaDeviceStatusBorder.BorderBrush = new SolidColorBrush(Color.FromRgb(254, 215, 170));
+        ViaDeviceStatusTextBlock.Text = "Searching for VIA interface…";
+        ViaDeviceDetailsTextBlock.Text = "Checking Windows HID interfaces.";
+        _viaDeviceInfo = null;
+        UpdateViaAvailability();
+
+        try
+        {
+            var vid = _selectedTarget?.ParsedVendorId ?? ViaProtocolConstants.DefaultVendorId;
+            var pid = _selectedTarget?.ParsedProductId ?? ViaProtocolConstants.DefaultProductId;
+            var device = await Task.Run(() => ViaBackupService.FindViaDevice(vid, pid));
+            _viaDeviceInfo = device;
+
+            if (device is null)
+            {
+                ViaDeviceStatusBorder.Background = new SolidColorBrush(Color.FromRgb(254, 242, 242));
+                ViaDeviceStatusBorder.BorderBrush = new SolidColorBrush(Color.FromRgb(254, 202, 202));
+                ViaDeviceStatusTextBlock.Text = "VIA interface not found";
+                ViaDeviceDetailsTextBlock.Text = $"Expected VID 0x{vid:X4}, PID 0x{pid:X4}, Usage Page 0x{ViaProtocolConstants.ViaUsagePage:X4}. Connect via wired USB.";
+            }
+            else
+            {
+                ViaDeviceStatusBorder.Background = new SolidColorBrush(Color.FromRgb(236, 253, 245));
+                ViaDeviceStatusBorder.BorderBrush = new SolidColorBrush(Color.FromRgb(167, 243, 208));
+                ViaDeviceStatusTextBlock.Text = "VIA interface ready";
+                ViaDeviceDetailsTextBlock.Text = $"VID 0x{device.VendorId:X4}, PID 0x{device.ProductId:X4}, Usage Page 0x{device.UsagePage:X4} (Usage 0x{device.Usage:X2})\nHID reports: input {device.InputReportLength} bytes, output {device.OutputReportLength} bytes";
+            }
+        }
+        catch (Exception ex)
+        {
+            _viaDeviceInfo = null;
+            ViaDeviceStatusBorder.Background = new SolidColorBrush(Color.FromRgb(254, 242, 242));
+            ViaDeviceStatusBorder.BorderBrush = new SolidColorBrush(Color.FromRgb(254, 202, 202));
+            ViaDeviceStatusTextBlock.Text = "VIA device scan failed";
+            ViaDeviceDetailsTextBlock.Text = ex.Message;
+            AppendViaLog($"VIA device scan error: {ex.Message}");
+        }
+
+        UpdateViaAvailability();
+    }
+
+    private async Task<bool> TryAutoBackupBeforeFlashAsync(DeviceTarget target, FirmwareRelease release, CancellationToken cancellationToken)
+    {
+        ProgressStatusTextBlock.Text = "Backing up VIA keymap before flashing…";
+        AppendLog("Auto-backup enabled: reading VIA keymap & RGB settings before flashing…");
+
+        try
+        {
+            var viaDevice = await Task.Run(
+                () => ViaBackupService.FindViaDevice(target.ParsedVendorId, target.ParsedProductId),
+                cancellationToken);
+
+            if (viaDevice is null)
+            {
+                AppendLog("Auto-backup warning: VIA interface (0xFF60) was not found.");
+                var choice = MessageBox.Show(
+                    this,
+                    "The VIA interface (Usage Page 0xFF60) was not found, so an automatic pre-flash backup could not be created.\n\nContinue flashing firmware WITHOUT a VIA backup?",
+                    "VIA Auto-Backup Unavailable",
+                    MessageBoxButton.YesNo,
+                    MessageBoxImage.Warning,
+                    MessageBoxResult.No);
+                return choice == MessageBoxResult.Yes;
+            }
+
+            var viaProgress = new Progress<ViaOperationProgress>(p =>
+            {
+                FlashProgressBar.Value = p.Percent;
+                ProgressPercentTextBlock.Text = $"{p.Percent}%";
+                ProgressStatusTextBlock.Text = $"Auto-backup: {p.Status}";
+            });
+
+            await using var transport = await HidViaTransport.OpenAsync(viaDevice, cancellationToken);
+            var service = new ViaBackupService(transport);
+            var config = await service.BackupAsync(viaProgress, cancellationToken);
+
+            var backupName = $"Pre-flash ({release.DisplayName})";
+            var record = _viaBackupStore.SaveBackup(
+                name: backupName,
+                config: config,
+                source: ViaBackupSource.PreFlash,
+                notes: $"Automatic backup captured before flashing {release.DisplayName}.",
+                deviceName: target.Name,
+                firmwareContext: release.DisplayName);
+
+            LoadViaBackups();
+            AppendLog($"Auto-backup saved (#{record.Id}: {record.Name}, {record.Layers} layers, SHA {record.ShortSha256}).");
+            AppendViaLog($"Saved pre-flash backup #{record.Id} '{record.Name}' ({record.Layers} layers, {record.KeyCount} keys).");
+            return true;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"Auto-backup failed: {ex.Message}");
+            var choice = MessageBox.Show(
+                this,
+                $"Automatic VIA backup failed:\n{ex.Message}\n\nContinue flashing firmware WITHOUT a VIA backup?",
+                "VIA Auto-Backup Failed",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Warning,
+                MessageBoxResult.No);
+            return choice == MessageBoxResult.Yes;
+        }
+    }
+
+    private async void ViaBackupButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_busy || _viaDeviceInfo is null)
+        {
+            return;
+        }
+
+        if (!ConfirmExclusiveHidAccess("backing up"))
+        {
+            return;
+        }
+
+        var name = ViaBackupNameTextBox.Text.Trim();
+        var notes = ViaBackupNotesTextBox.Text.Trim();
+        var deviceInfo = _viaDeviceInfo;
+
+        _viaCancellation = new CancellationTokenSource();
+        SetBusy(true);
+        ViaProgressBar.Value = 0;
+        ViaProgressPercentTextBlock.Text = "0%";
+        ViaProgressStatusTextBlock.Text = "Opening VIA HID interface…";
+        AppendViaLog("Starting VIA keymap & RGB backup…");
+
+        var progress = new Progress<ViaOperationProgress>(p =>
+        {
+            ViaProgressBar.Value = p.Percent;
+            ViaProgressPercentTextBlock.Text = $"{p.Percent}%";
+            ViaProgressStatusTextBlock.Text = p.Status;
+        });
+
+        try
+        {
+            await using var transport = await HidViaTransport.OpenAsync(deviceInfo, _viaCancellation.Token);
+            var service = new ViaBackupService(transport);
+            var config = await service.BackupAsync(progress, _viaCancellation.Token);
+
+            var record = _viaBackupStore.SaveBackup(
+                name: name,
+                config: config,
+                source: ViaBackupSource.Manual,
+                notes: notes,
+                deviceName: _selectedTarget?.Name ?? "Wobkey Crush 80 (Wired USB)");
+
+            ViaBackupNameTextBox.Text = string.Empty;
+            ViaBackupNotesTextBox.Text = string.Empty;
+            LoadViaBackups();
+
+            AppendViaLog($"Saved backup #{record.Id} '{record.Name}' ({record.Layers} layers, {record.KeyCount} keys, RGB: {record.RgbSummary}, SHA {record.ShortSha256}).");
+            MessageBox.Show(
+                this,
+                $"VIA backup '{record.Name}' saved to local database.\n\nLayers: {record.Layers} ({record.KeyCount} keys)\nRGB: {record.RgbSummary}",
+                "Backup Complete",
+                MessageBoxButton.OK,
+                MessageBoxImage.Information);
+        }
+        catch (OperationCanceledException)
+        {
+            ViaProgressStatusTextBlock.Text = "Backup cancelled.";
+            AppendViaLog("VIA backup cancelled by user.");
+        }
+        catch (Exception ex)
+        {
+            ViaProgressStatusTextBlock.Text = "Backup failed.";
+            AppendViaLog($"VIA backup error: {ex.Message}");
+            MessageBox.Show(this, $"VIA backup failed:\n{ex.Message}", "Backup Error", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+        finally
+        {
+            _viaCancellation?.Dispose();
+            _viaCancellation = null;
+            SetBusy(false);
+            await RefreshViaDeviceAsync();
+        }
+    }
+
+    private async void ViaRestoreBackupButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_busy || sender is not Button { Tag: ViaBackupRecord record })
+        {
+            return;
+        }
+
+        if (_viaDeviceInfo is null)
+        {
+            await RefreshViaDeviceAsync();
+            if (_viaDeviceInfo is null)
+            {
+                MessageBox.Show(
+                    this,
+                    "VIA interface not found. Connect the keyboard via wired USB and click 'Refresh VIA device'.",
+                    "Keyboard Not Found",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Warning);
+                return;
+            }
+        }
+
+        if (!ConfirmExclusiveHidAccess("restoring"))
+        {
+            return;
+        }
+
+        var confirm = MessageBox.Show(
+            this,
+            $"Restore backup '{record.Name}' ({record.CreatedAtLocalFormatted}) to the connected keyboard?\n\n" +
+            $"This will overwrite any keymap differences ({record.Layers} layers, {record.KeyCount} keys) and RGB settings, then verify all bytes.",
+            "Confirm VIA Restore",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Warning,
+            MessageBoxResult.No);
+
+        if (confirm != MessageBoxResult.Yes)
+        {
+            return;
+        }
+
+        ViaConfigData config;
+        try
+        {
+            config = record.ParseConfig();
+        }
+        catch (Exception ex)
+        {
+            AppendViaLog($"Failed to parse backup #{record.Id}: {ex.Message}");
+            MessageBox.Show(this, $"Stored backup is invalid:\n{ex.Message}", "Invalid Backup", MessageBoxButton.OK, MessageBoxImage.Error);
+            return;
+        }
+
+        var deviceInfo = _viaDeviceInfo;
+        _viaCancellation = new CancellationTokenSource();
+        SetBusy(true);
+        ViaProgressBar.Value = 0;
+        ViaProgressPercentTextBlock.Text = "0%";
+        ViaProgressStatusTextBlock.Text = "Opening VIA HID interface…";
+        AppendViaLog($"Starting restore of backup #{record.Id} '{record.Name}'…");
+
+        var progress = new Progress<ViaOperationProgress>(p =>
+        {
+            ViaProgressBar.Value = p.Percent;
+            ViaProgressPercentTextBlock.Text = $"{p.Percent}%";
+            ViaProgressStatusTextBlock.Text = p.Status;
+        });
+
+        try
+        {
+            await using var transport = await HidViaTransport.OpenAsync(deviceInfo, _viaCancellation.Token);
+            var service = new ViaBackupService(transport);
+            var result = await service.RestoreAsync(config, progress, _viaCancellation.Token);
+
+            ViaProgressStatusTextBlock.Text = result.Message;
+            AppendViaLog(result.Message);
+
+            if (result.Success)
+            {
+                ViaProgressBar.Value = 100;
+                ViaProgressPercentTextBlock.Text = "100%";
+                MessageBox.Show(this, result.Message, "Restore Complete", MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+            else
+            {
+                MessageBox.Show(this, result.Message, "Restore Failed", MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            ViaProgressStatusTextBlock.Text = "Restore cancelled.";
+            AppendViaLog("VIA restore cancelled by user.");
+        }
+        catch (Exception ex)
+        {
+            ViaProgressStatusTextBlock.Text = "Restore failed.";
+            AppendViaLog($"VIA restore error: {ex.Message}");
+            MessageBox.Show(this, $"VIA restore failed:\n{ex.Message}", "Restore Error", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+        finally
+        {
+            _viaCancellation?.Dispose();
+            _viaCancellation = null;
+            SetBusy(false);
+            await RefreshViaDeviceAsync();
+        }
+    }
+
+    private void ViaExportBackupButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: ViaBackupRecord record })
+        {
+            return;
+        }
+
+        var safeName = string.Concat(record.Name.Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c));
+        if (string.IsNullOrWhiteSpace(safeName))
+        {
+            safeName = $"via_backup_{record.Id}";
+        }
+
+        var dialog = new SaveFileDialog
+        {
+            Title = "Export VIA Backup as JSON",
+            Filter = "VIA Backup JSON (*.json)|*.json|All Files (*.*)|*.*",
+            FileName = $"{safeName}.json",
+            DefaultExt = ".json"
+        };
+
+        if (dialog.ShowDialog(this) != true)
+        {
+            return;
+        }
+
+        try
+        {
+            _viaBackupStore.ExportToJsonFile(record.Id, dialog.FileName);
+            AppendViaLog($"Exported backup #{record.Id} '{record.Name}' to {dialog.FileName}.");
+            MessageBox.Show(this, $"Exported to:\n{dialog.FileName}", "Export Complete", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+        catch (Exception ex)
+        {
+            AppendViaLog($"Export failed: {ex.Message}");
+            MessageBox.Show(this, $"Unable to export backup:\n{ex.Message}", "Export Error", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    private void ViaImportButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_busy)
+        {
+            return;
+        }
+
+        var dialog = new OpenFileDialog
+        {
+            Title = "Import VIA Backup JSON (via_backup.py compatible)",
+            Filter = "VIA Backup JSON (*.json)|*.json|All Files (*.*)|*.*"
+        };
+
+        if (dialog.ShowDialog(this) != true)
+        {
+            return;
+        }
+
+        try
+        {
+            var record = _viaBackupStore.ImportFromJsonFile(dialog.FileName);
+            LoadViaBackups();
+            AppendViaLog($"Imported '{record.Name}' (#{record.Id}, {record.Layers} layers, {record.KeyCount} keys) from {dialog.FileName}.");
+            MessageBox.Show(
+                this,
+                $"Imported backup '{record.Name}' into the local SQLite database.\n\nLayers: {record.Layers} ({record.KeyCount} keys)\nRGB: {record.RgbSummary}",
+                "Import Complete",
+                MessageBoxButton.OK,
+                MessageBoxImage.Information);
+        }
+        catch (Exception ex)
+        {
+            AppendViaLog($"Import failed: {ex.Message}");
+            MessageBox.Show(this, $"Unable to import VIA backup:\n{ex.Message}", "Import Error", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    private void ViaRenameBackupButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_busy || sender is not Button { Tag: ViaBackupRecord record })
+        {
+            return;
+        }
+
+        if (!ShowRenameBackupDialog(record.Name, record.Notes, out var newName, out var newNotes))
+        {
+            return;
+        }
+
+        try
+        {
+            _viaBackupStore.RenameBackup(record.Id, newName, newNotes);
+            LoadViaBackups();
+            AppendViaLog($"Renamed backup #{record.Id} to '{newName}'.");
+        }
+        catch (Exception ex)
+        {
+            AppendViaLog($"Rename failed: {ex.Message}");
+            MessageBox.Show(this, $"Unable to rename backup:\n{ex.Message}", "Rename Error", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    private void ViaDeleteBackupButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_busy || sender is not Button { Tag: ViaBackupRecord record })
+        {
+            return;
+        }
+
+        var confirm = MessageBox.Show(
+            this,
+            $"Permanently delete backup '{record.Name}' ({record.CreatedAtLocalFormatted}) from the local database?",
+            "Confirm Delete Backup",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Warning,
+            MessageBoxResult.No);
+
+        if (confirm != MessageBoxResult.Yes)
+        {
+            return;
+        }
+
+        try
+        {
+            _viaBackupStore.DeleteBackup(record.Id);
+            LoadViaBackups();
+            AppendViaLog($"Deleted backup #{record.Id} '{record.Name}'.");
+        }
+        catch (Exception ex)
+        {
+            AppendViaLog($"Delete failed: {ex.Message}");
+            MessageBox.Show(this, $"Unable to delete backup:\n{ex.Message}", "Delete Error", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    private async void ViaRefreshDeviceButton_Click(object sender, RoutedEventArgs e)
+    {
+        await RefreshViaDeviceAsync();
+        AppendViaLog(_viaDeviceInfo is not null
+            ? $"VIA interface ready (VID 0x{_viaDeviceInfo.VendorId:X4}, PID 0x{_viaDeviceInfo.ProductId:X4}, UsagePage 0x{_viaDeviceInfo.UsagePage:X4})."
+            : "VIA interface not found.");
+    }
+
+    private void ViaCancelButton_Click(object sender, RoutedEventArgs e) => _viaCancellation?.Cancel();
+
+    private void OpenViaDbFolderButton_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var directory = Path.GetDirectoryName(_viaBackupStore.DatabasePath) ?? ViaBackupStore.GetDefaultDatabaseDirectory();
+            if (!Directory.Exists(directory))
+            {
+                Directory.CreateDirectory(directory);
+            }
+
+            Process.Start(new ProcessStartInfo("explorer.exe", directory) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, $"Unable to open database folder:\n{ex.Message}", "Error", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    private bool ConfirmExclusiveHidAccess(string actionLabel)
+    {
+        if (!SignalRgbManager.IsSignalRgbRunning(out _))
+        {
+            return true;
+        }
+
+        var result = MessageBox.Show(
+            this,
+            $"SignalRGB is currently running. Simultaneous HID writers can corrupt VIA readback/writes while {actionLabel}.\n\n" +
+            "Close SignalRGB first for safe exclusive access, or click Yes to continue anyway.",
+            "SignalRGB Is Running",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Warning,
+            MessageBoxResult.No);
+
+        return result == MessageBoxResult.Yes;
+    }
+
+    private bool ShowRenameBackupDialog(string currentName, string currentNotes, out string newName, out string newNotes)
+    {
+        var dialog = new Window
+        {
+            Title = "Rename VIA Backup",
+            Width = 440,
+            Height = 250,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            ResizeMode = ResizeMode.NoResize,
+            Owner = this,
+            Background = new SolidColorBrush(Color.FromRgb(244, 246, 250)),
+            FontFamily = FontFamily
+        };
+
+        var nameBox = new TextBox
+        {
+            Text = currentName,
+            Height = 34,
+            Padding = new Thickness(8, 6, 8, 6),
+            VerticalContentAlignment = VerticalAlignment.Center
+        };
+        var notesBox = new TextBox
+        {
+            Text = currentNotes,
+            Height = 34,
+            Padding = new Thickness(8, 6, 8, 6),
+            VerticalContentAlignment = VerticalAlignment.Center
+        };
+
+        var saveButton = new Button
+        {
+            Content = "Save",
+            IsDefault = true,
+            MinWidth = 90,
+            Margin = new Thickness(0, 0, 8, 0),
+            Style = (Style)FindResource("PrimaryButton")
+        };
+        saveButton.Click += (_, _) =>
+        {
+            if (string.IsNullOrWhiteSpace(nameBox.Text))
+            {
+                MessageBox.Show(dialog, "Backup name cannot be empty.", "Validation", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+
+            dialog.DialogResult = true;
+            dialog.Close();
+        };
+
+        var cancelButton = new Button
+        {
+            Content = "Cancel",
+            IsCancel = true,
+            MinWidth = 90,
+            Style = (Style)FindResource("SecondaryButton")
+        };
+
+        var buttonPanel = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            Margin = new Thickness(0, 18, 0, 0)
+        };
+        buttonPanel.Children.Add(saveButton);
+        buttonPanel.Children.Add(cancelButton);
+
+        var content = new StackPanel { Margin = new Thickness(20) };
+        content.Children.Add(new TextBlock { Text = "Backup Name", FontSize = 12, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 4) });
+        content.Children.Add(nameBox);
+        content.Children.Add(new TextBlock { Text = "Notes", FontSize = 12, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 12, 0, 4) });
+        content.Children.Add(notesBox);
+        content.Children.Add(buttonPanel);
+        dialog.Content = content;
+
+        nameBox.SelectAll();
+        nameBox.Focus();
+
+        if (dialog.ShowDialog() == true)
+        {
+            newName = nameBox.Text.Trim();
+            newNotes = notesBox.Text.Trim();
+            return true;
+        }
+
+        newName = currentName;
+        newNotes = currentNotes;
+        return false;
+    }
+
+    private void AppendViaLog(string message)
+    {
+        ViaLogTextBox.AppendText($"[{DateTime.Now:HH:mm:ss}] {message}{Environment.NewLine}");
+        ViaLogTextBox.ScrollToEnd();
     }
 
     #endregion

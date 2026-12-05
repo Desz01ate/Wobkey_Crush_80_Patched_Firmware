@@ -22,6 +22,13 @@ public static class HidDeviceEnumerator
             device.ProductId == target.ParsedProductId &&
             device.UsagePage == target.ParsedUsagePage);
 
+    public static HidDeviceInfo? Find(ushort vendorId, ushort productId, ushort usagePage, ushort? usage = null) => Enumerate()
+        .FirstOrDefault(device =>
+            device.VendorId == vendorId &&
+            device.ProductId == productId &&
+            device.UsagePage == usagePage &&
+            (!usage.HasValue || device.Usage == usage.Value));
+
     public static IReadOnlyList<HidDeviceInfo> Enumerate()
     {
         var devices = new List<HidDeviceInfo>();
@@ -227,6 +234,18 @@ public sealed class HidDevice : IAsyncDisposable
             if (report[0] == _reportId)
             {
                 return bytesRead == report.Length ? report : report[..bytesRead];
+            }
+        }
+    }
+
+    public async Task DrainAsync(TimeSpan idleWindow, CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            var packet = await ReadResponseAsync(idleWindow, cancellationToken);
+            if (packet is null)
+            {
+                return;
             }
         }
     }
