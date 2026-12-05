@@ -61,7 +61,10 @@ jobs:
         shell: pwsh
         run: |
           $artifactName = "${{ steps.metadata.outputs.artifact_name }}"
-          Compress-Archive -Path "$env:PUBLISH_DIR/*" -DestinationPath "artifacts/$artifactName.zip" -Force
+          $zipPath = "artifacts/$artifactName.zip"
+          Compress-Archive -Path "$env:PUBLISH_DIR/*" -DestinationPath $zipPath -Force
+          $hash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $artifactName.zip" | Set-Content -Path "$zipPath.sha256" -Encoding ascii
 
       - name: Upload installer artifact
         uses: actions/upload-artifact@v4
@@ -74,6 +77,8 @@ jobs:
       - name: Attach installer to release
         uses: softprops/action-gh-release@v2
         with:
-          files: artifacts/${{ steps.metadata.outputs.artifact_name }}.zip
+          files: |
+            artifacts/${{ steps.metadata.outputs.artifact_name }}.zip
+            artifacts/${{ steps.metadata.outputs.artifact_name }}.zip.sha256
           fail_on_unmatched_files: true
           generate_release_notes: true

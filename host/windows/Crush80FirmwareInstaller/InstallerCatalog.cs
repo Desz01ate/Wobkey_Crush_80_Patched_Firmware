@@ -4,10 +4,22 @@ using System.Text.Json;
 
 namespace Crush80FirmwareInstaller;
 
+public sealed class UpdateSettings
+{
+    public bool Enabled { get; init; } = true;
+    public bool CheckOnStartup { get; init; } = true;
+    public string GitHubOwner { get; init; } = "Desz01ate";
+    public string GitHubRepo { get; init; } = "Wobkey_Crush_80_Patched_Firmware";
+    public string AssetPrefix { get; init; } = "Crush80FirmwareInstaller-";
+    public string AssetSuffix { get; init; } = "-win-x64.zip";
+    public bool IncludePrereleases { get; init; } = false;
+}
+
 public sealed class InstallerCatalog
 {
     public string ProductName { get; init; } = "Firmware Installer";
     public string SupportMessage { get; init; } = "Keep the keyboard connected by USB during the update.";
+    public UpdateSettings Updates { get; init; } = new();
     public List<DeviceTarget> Devices { get; init; } = [];
     public List<FirmwareRelease> Firmware { get; init; } = [];
     public List<SignalRgbPluginInfo> Plugins { get; init; } = [];
@@ -188,6 +200,20 @@ public static class CatalogLoader
             {
                 throw new InvalidDataException($"Plugin '{plugin.Id}' does not specify a file.");
             }
+        }
+
+        if (catalog.Updates.Enabled)
+        {
+            ValidateGitHubSegment(catalog.Updates.GitHubOwner, nameof(UpdateSettings.GitHubOwner));
+            ValidateGitHubSegment(catalog.Updates.GitHubRepo, nameof(UpdateSettings.GitHubRepo));
+        }
+    }
+
+    private static void ValidateGitHubSegment(string value, string propertyName)
+    {
+        if (string.IsNullOrWhiteSpace(value) || value.Any(char.IsWhiteSpace) || value.Contains('/'))
+        {
+            throw new InvalidDataException($"Update setting '{propertyName}' has an invalid GitHub identifier '{value}'.");
         }
     }
     private static void EnsureUnique(IEnumerable<string> ids, string itemType)

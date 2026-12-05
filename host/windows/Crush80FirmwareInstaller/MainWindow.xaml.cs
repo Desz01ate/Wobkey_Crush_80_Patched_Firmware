@@ -1,5 +1,7 @@
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
@@ -31,18 +33,39 @@ public partial class MainWindow : Window
     private HidDeviceInfo? _viaDeviceInfo;
     private CancellationTokenSource? _viaCancellation;
 
-    public MainWindow()
+    // Auto-updater state
+    private readonly string _currentVersionRaw = AppVersionInfo.GetCurrentVersionRaw();
+    private readonly string _currentVersionDisplay = AppVersionInfo.GetCurrentVersionDisplay();
+    private GitHubReleaseInfo? _availableUpdate;
+    private CancellationTokenSource? _updateCancellation;
+    private bool _checkingForUpdates;
+    private bool _updateOperationInProgress;
+    private bool _closingForUpdate;
+
+    public MainWindow(string? updatedFromVersion = null)
     {
         InitializeComponent();
         PluginsItemsControl.ItemsSource = _pluginViewModels;
         InstalledFilesItemsControl.ItemsSource = _installedFiles;
         ViaBackupsItemsControl.ItemsSource = _viaBackups;
         ViaDbPathTextBlock.Text = $"Backups are stored in {_viaBackupStore.DatabasePath} so they persist across installer upgrades.";
+        FooterVersionTextBlock.Text = $"{_currentVersionDisplay}  •  Wobkey Crush 80 Community";
         Loaded += async (_, _) =>
         {
             LoadViaBackups();
             await LoadCatalogAsync();
             await RefreshViaDeviceAsync();
+
+            if (!string.IsNullOrWhiteSpace(updatedFromVersion))
+            {
+                AppendLog($"Updated installer from {updatedFromVersion} to {_currentVersionDisplay}.");
+                ShowPostUpdateBanner(updatedFromVersion);
+            }
+
+            if (_loadedCatalog?.Catalog.Updates is { Enabled: true, CheckOnStartup: true })
+            {
+                _ = CheckForUpdatesAsync(userInitiated: false);
+            }
         };
     }
 
@@ -348,21 +371,37 @@ public partial class MainWindow : Window
 
     private void Window_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
-        if (!_busy)
+        if (_closingForUpdate)
         {
             return;
         }
 
-        var activeOperation = _flashCancellation is not null ? "firmware update" : "VIA backup/restore";
-        var result = MessageBox.Show(this, $"A {activeOperation} is active. Cancel it and close the installer?", "Operation in progress", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No);
-        if (result != MessageBoxResult.Yes)
+        if (_busy)
         {
-            e.Cancel = true;
+            var activeOperation = _flashCancellation is not null ? "firmware update" : "VIA backup/restore";
+            var result = MessageBox.Show(this, $"A {activeOperation} is active. Cancel it and close the installer?", "Operation in progress", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No);
+            if (result != MessageBoxResult.Yes)
+            {
+                e.Cancel = true;
+                return;
+            }
+
+            _flashCancellation?.Cancel();
+            _viaCancellation?.Cancel();
             return;
         }
 
-        _flashCancellation?.Cancel();
-        _viaCancellation?.Cancel();
+        if (_updateOperationInProgress)
+        {
+            var result = MessageBox.Show(this, "An installer update download is in progress. Cancel it and close the installer?", "Update in progress", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No);
+            if (result != MessageBoxResult.Yes)
+            {
+                e.Cancel = true;
+                return;
+            }
+
+            _updateCancellation?.Cancel();
+        }
     }
 
     private void SetBusy(bool busy)
@@ -386,6 +425,7 @@ public partial class MainWindow : Window
         ViaBackupNotesTextBox.IsEnabled = !busy;
         UpdateFlashAvailability();
         UpdateViaAvailability();
+        UpdateUpdateBannerButtons();
     }
 
     private void UpdateFlashAvailability()
@@ -1389,6 +1429,401 @@ public partial class MainWindow : Window
     {
         ViaLogTextBox.AppendText($"[{DateTime.Now:HH:mm:ss}] {message}{Environment.NewLine}");
         ViaLogTextBox.ScrollToEnd();
+    }
+
+    #endregion
+
+    #region GitHub Release Auto-Updater
+
+    private async void CheckUpdatesButton_Click(object sender, RoutedEventArgs e) =>
+        await CheckForUpdatesAsync(userInitiated: true);
+
+    private void DismissUpdateBannerButton_Click(object sender, RoutedEventArgs e) =>
+        UpdateBannerBorder.Visibility = Visibility.Collapsed;
+
+    private void CancelUpdateButton_Click(object sender, RoutedEventArgs e) =>
+        _updateCancellation?.Cancel();
+
+    private void ViewReleaseNotesButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_availableUpdate is not null)
+        {
+            ShowReleaseNotesDialog(_availableUpdate);
+        }
+    }
+
+    private async void InstallUpdateButton_Click(object sender, RoutedEventArgs e) =>
+        await StartUpdateDownloadAndInstallAsync();
+
+    private async Task CheckForUpdatesAsync(bool userInitiated)
+    {
+        if (_checkingForUpdates || _updateOperationInProgress || _busy)
+        {
+            return;
+        }
+
+        var settings = _loadedCatalog?.Catalog.Updates ?? new UpdateSettings();
+        if (!settings.Enabled)
+        {
+            const string disabledMsg = "Automatic updates are disabled in firmware-catalog.json.";
+            AppendLog(disabledMsg);
+            if (userInitiated)
+            {
+                MessageBox.Show(this, disabledMsg, "Check for Updates", MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+
+            return;
+        }
+
+        _checkingForUpdates = true;
+        CheckUpdatesButton.Content = "Checking…";
+        UpdateUpdateBannerButtons();
+
+        try
+        {
+            using var updater = new GitHubReleaseUpdater(settings, _currentVersionRaw);
+            var result = await updater.CheckForUpdateAsync();
+
+            if (result.UpdateAvailable && result.LatestRelease is not null)
+            {
+                _availableUpdate = result.LatestRelease;
+                ShowAvailableUpdateBanner(result);
+                AppendLog(result.Message);
+            }
+            else
+            {
+                AppendLog(result.Message);
+                if (userInitiated)
+                {
+                    MessageBox.Show(this, result.Message, "Check for Updates", MessageBoxButton.OK, MessageBoxImage.Information);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"Update check failed: {ex.Message}");
+            if (userInitiated)
+            {
+                MessageBox.Show(
+                    this,
+                    $"Unable to check for updates:\n{ex.Message}",
+                    "Update Check Failed",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Warning);
+            }
+        }
+        finally
+        {
+            _checkingForUpdates = false;
+            CheckUpdatesButton.Content = "Check for updates";
+            UpdateUpdateBannerButtons();
+        }
+    }
+
+    private async Task StartUpdateDownloadAndInstallAsync()
+    {
+        if (_busy || _updateOperationInProgress || _availableUpdate is null)
+        {
+            return;
+        }
+
+        var release = _availableUpdate;
+        var targetVersion = AppVersion.TryParse(release.TagName, out var parsed)
+            ? parsed.DisplayString
+            : release.TagName;
+        var isWritable = UpdateApplier.IsDirectoryWritable(_applicationDirectory);
+
+        var confirmText =
+            $"Download and install {targetVersion} (current: {_currentVersionDisplay})?\n\n" +
+            "The installer will close and restart automatically after replacing its files. " +
+            "Your VIA keymap backups in %LocalAppData% will be preserved.";
+        if (!isWritable)
+        {
+            confirmText += "\n\nAdministrator permission (UAC) will be requested to update files in the current folder.";
+        }
+
+        var confirm = MessageBox.Show(
+            this,
+            confirmText,
+            "Install Installer Update",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Question,
+            MessageBoxResult.Yes);
+        if (confirm != MessageBoxResult.Yes || _busy || _updateOperationInProgress)
+        {
+            return;
+        }
+
+        _updateOperationInProgress = true;
+        _updateCancellation = new CancellationTokenSource();
+        UpdateProgressBar.Value = 0;
+        UpdateProgressTextBlock.Text = "Starting download…";
+        UpdateProgressPanel.Visibility = Visibility.Visible;
+        UpdateUpdateBannerButtons();
+
+        var progress = new Progress<UpdateDownloadProgress>(p =>
+        {
+            UpdateProgressBar.Value = p.Percent;
+            UpdateProgressTextBlock.Text = p.Status;
+        });
+
+        PreparedUpdate? prepared = null;
+        try
+        {
+            var settings = _loadedCatalog?.Catalog.Updates ?? new UpdateSettings();
+            using var updater = new GitHubReleaseUpdater(settings, _currentVersionRaw);
+            prepared = await updater.DownloadAndStageAsync(release, progress, _updateCancellation.Token);
+
+            if (_busy)
+            {
+                throw new InvalidOperationException("Cannot restart for update while a hardware operation is active.");
+            }
+
+            var verificationNote = prepared.ChecksumVerified
+                ? $"SHA-256 verified ({prepared.ComputedSha256[..12]}…)"
+                : $"SHA-256 {prepared.ComputedSha256[..12]}…";
+            AppendLog($"Staged installer update {targetVersion} ({verificationNote}). Restarting to apply update…");
+
+            var executableName = Path.GetFileName(Environment.ProcessPath);
+            if (string.IsNullOrWhiteSpace(executableName))
+            {
+                executableName = GitHubReleaseUpdater.DefaultExecutableName;
+            }
+
+            UpdateApplier.LaunchUpdaterHelper(
+                prepared,
+                _applicationDirectory,
+                executableName,
+                _currentVersionDisplay,
+                requireElevation: !isWritable);
+
+            _closingForUpdate = true;
+            Application.Current.Shutdown(0);
+        }
+        catch (OperationCanceledException)
+        {
+            AppendLog("Installer update download cancelled.");
+        }
+        catch (Win32Exception ex) when (ex.NativeErrorCode == 1223)
+        {
+            AppendLog("Installer update cancelled at UAC elevation prompt.");
+            TryCleanupStagingDirectory(prepared?.UpdateRootDirectory);
+            MessageBox.Show(
+                this,
+                "Administrator permission was declined. The update was not applied.",
+                "Elevation Cancelled",
+                MessageBoxButton.OK,
+                MessageBoxImage.Information);
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"Installer update failed: {ex.Message}");
+            TryCleanupStagingDirectory(prepared?.UpdateRootDirectory);
+            MessageBox.Show(
+                this,
+                $"Unable to install update:\n{ex.Message}",
+                "Update Failed",
+                MessageBoxButton.OK,
+                MessageBoxImage.Error);
+        }
+        finally
+        {
+            _updateCancellation?.Dispose();
+            _updateCancellation = null;
+            _updateOperationInProgress = false;
+            UpdateProgressPanel.Visibility = Visibility.Collapsed;
+            UpdateUpdateBannerButtons();
+        }
+    }
+
+    private void ShowAvailableUpdateBanner(UpdateCheckResult result)
+    {
+        var release = result.LatestRelease!;
+        var versionLabel = result.LatestVersion?.DisplayString ?? release.TagName;
+        var sizeLabel = release.Asset.Size > 0
+            ? $" • {release.Asset.Size / (1024.0 * 1024.0):F1} MB"
+            : string.Empty;
+        var prereleaseLabel = release.IsPrerelease ? " (Prerelease)" : string.Empty;
+
+        UpdateBannerBorder.Background = new SolidColorBrush(Color.FromRgb(238, 242, 255));
+        UpdateBannerBorder.BorderBrush = new SolidColorBrush(Color.FromRgb(199, 210, 254));
+        UpdateBannerTitleTextBlock.Foreground = new SolidColorBrush(Color.FromRgb(30, 27, 75));
+        UpdateBannerTitleTextBlock.Text = $"New installer version available: {versionLabel}{prereleaseLabel}";
+        UpdateBannerSubtitleTextBlock.Text = $"Current version: {result.CurrentVersionDisplay} • Package: {release.Asset.Name}{sizeLabel}";
+
+        ViewReleaseNotesButton.Visibility = Visibility.Visible;
+        InstallUpdateButton.Visibility = Visibility.Visible;
+        UpdateBannerBorder.Visibility = Visibility.Visible;
+        UpdateUpdateBannerButtons();
+    }
+
+    private void ShowPostUpdateBanner(string previousVersion)
+    {
+        UpdateBannerBorder.Background = new SolidColorBrush(Color.FromRgb(240, 253, 244));
+        UpdateBannerBorder.BorderBrush = new SolidColorBrush(Color.FromRgb(187, 247, 208));
+        UpdateBannerTitleTextBlock.Foreground = new SolidColorBrush(Color.FromRgb(21, 128, 61));
+        UpdateBannerTitleTextBlock.Text = $"Updated to {_currentVersionDisplay}";
+        UpdateBannerSubtitleTextBlock.Text = $"Successfully updated from {previousVersion}. Your VIA keymap backups were preserved.";
+
+        ViewReleaseNotesButton.Visibility = Visibility.Collapsed;
+        InstallUpdateButton.Visibility = Visibility.Collapsed;
+        UpdateProgressPanel.Visibility = Visibility.Collapsed;
+        UpdateBannerBorder.Visibility = Visibility.Visible;
+        UpdateUpdateBannerButtons();
+    }
+
+    private void UpdateUpdateBannerButtons()
+    {
+        CheckUpdatesButton.IsEnabled = !_busy && !_checkingForUpdates && !_updateOperationInProgress;
+        InstallUpdateButton.IsEnabled = !_busy && !_updateOperationInProgress && _availableUpdate is not null;
+        ViewReleaseNotesButton.IsEnabled = !_updateOperationInProgress && _availableUpdate is not null;
+        CancelUpdateButton.Visibility = _updateOperationInProgress ? Visibility.Visible : Visibility.Collapsed;
+        DismissUpdateBannerButton.IsEnabled = !_updateOperationInProgress;
+    }
+
+    private void ShowReleaseNotesDialog(GitHubReleaseInfo release)
+    {
+        var versionLabel = AppVersion.TryParse(release.TagName, out var parsed)
+            ? parsed.DisplayString
+            : release.TagName;
+        var publishedText = release.PublishedAt.HasValue
+            ? release.PublishedAt.Value.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)
+            : "Unknown date";
+        var sizeText = release.Asset.Size > 0
+            ? $"{release.Asset.Size / (1024.0 * 1024.0):F1} MB"
+            : "Unknown size";
+        var notesBody = string.IsNullOrWhiteSpace(release.Body)
+            ? "No release notes were published for this release."
+            : release.Body;
+
+        var dialog = new Window
+        {
+            Title = $"Release Notes — {versionLabel}",
+            Width = 600,
+            Height = 460,
+            MinWidth = 480,
+            MinHeight = 340,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Owner = this,
+            Background = new SolidColorBrush(Color.FromRgb(244, 246, 250)),
+            FontFamily = FontFamily
+        };
+
+        var root = new Grid { Margin = new Thickness(20) };
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+        var header = new StackPanel { Margin = new Thickness(0, 0, 0, 12) };
+        header.Children.Add(new TextBlock
+        {
+            Text = string.IsNullOrWhiteSpace(release.Name) ? versionLabel : release.Name,
+            FontSize = 16,
+            FontWeight = FontWeights.SemiBold
+        });
+        header.Children.Add(new TextBlock
+        {
+            Text = $"Tag: {release.TagName} • Published: {publishedText} • Asset: {release.Asset.Name} ({sizeText})",
+            FontSize = 12,
+            Foreground = (Brush)FindResource("MutedBrush"),
+            Margin = new Thickness(0, 4, 0, 0),
+            TextWrapping = TextWrapping.Wrap
+        });
+        Grid.SetRow(header, 0);
+        root.Children.Add(header);
+
+        var notesBox = new TextBox
+        {
+            Text = notesBody,
+            IsReadOnly = true,
+            TextWrapping = TextWrapping.Wrap,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Background = Brushes.White,
+            BorderBrush = (Brush)FindResource("CardBorderBrush"),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(12),
+            FontFamily = new FontFamily("Segoe UI"),
+            FontSize = 13
+        };
+        Grid.SetRow(notesBox, 1);
+        root.Children.Add(notesBox);
+
+        var buttonRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            Margin = new Thickness(0, 14, 0, 0)
+        };
+
+        var openGitHubButton = new Button
+        {
+            Content = "Open on GitHub",
+            Style = (Style)FindResource("SecondaryButton"),
+            IsEnabled = GitHubReleaseUpdater.ValidateReleasePageUrl(release.HtmlUrl),
+            Margin = new Thickness(0, 0, 8, 0)
+        };
+        openGitHubButton.Click += (_, _) =>
+        {
+            if (GitHubReleaseUpdater.ValidateReleasePageUrl(release.HtmlUrl))
+            {
+                Process.Start(new ProcessStartInfo(release.HtmlUrl) { UseShellExecute = true });
+            }
+        };
+
+        var startInstallFromDialog = false;
+        var installButton = new Button
+        {
+            Content = "Download & install",
+            Style = (Style)FindResource("PrimaryButton"),
+            IsEnabled = !_busy && !_updateOperationInProgress,
+            Margin = new Thickness(0, 0, 8, 0)
+        };
+        installButton.Click += (_, _) =>
+        {
+            startInstallFromDialog = true;
+            dialog.Close();
+        };
+
+        var closeButton = new Button
+        {
+            Content = "Close",
+            IsCancel = true,
+            Style = (Style)FindResource("SecondaryButton")
+        };
+
+        buttonRow.Children.Add(openGitHubButton);
+        buttonRow.Children.Add(installButton);
+        buttonRow.Children.Add(closeButton);
+        Grid.SetRow(buttonRow, 2);
+        root.Children.Add(buttonRow);
+
+        dialog.Content = root;
+        dialog.ShowDialog();
+
+        if (startInstallFromDialog)
+        {
+            _ = StartUpdateDownloadAndInstallAsync();
+        }
+    }
+
+    private static void TryCleanupStagingDirectory(string? updateRootDirectory)
+    {
+        if (string.IsNullOrWhiteSpace(updateRootDirectory))
+        {
+            return;
+        }
+
+        try
+        {
+            if (Directory.Exists(updateRootDirectory))
+            {
+                Directory.Delete(updateRootDirectory, recursive: true);
+            }
+        }
+        catch
+        {
+            // Best-effort cleanup.
+        }
     }
 
     #endregion

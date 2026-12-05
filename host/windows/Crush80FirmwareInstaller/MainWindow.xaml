@@ -104,6 +104,7 @@
     <Grid>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
@@ -127,6 +128,7 @@
                         <TextBlock x:Name="SubtitleTextBlock" Text="Firmware OTA flasher, VIA keymap backup/restore, and SignalRGB plugin manager" Foreground="#AFC0E8" FontSize="13" Margin="0,4,0,0" />
                     </StackPanel>
                     <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Button x:Name="CheckUpdatesButton" Style="{StaticResource SecondaryButton}" Content="Check for updates" Click="CheckUpdatesButton_Click" Margin="0,0,10,0" />
                         <Button x:Name="OpenFolderButton" Style="{StaticResource SecondaryButton}" Content="Open app folder" Click="OpenFolderButton_Click" Margin="0,0,10,0" />
                         <Button x:Name="ReloadButton" Style="{StaticResource SecondaryButton}" Content="Reload catalog" Click="ReloadButton_Click" />
                     </StackPanel>
@@ -141,8 +143,34 @@
             </Grid>
         </Border>
 
+        <!-- Update Notification Banner -->
+        <Border x:Name="UpdateBannerBorder" Grid.Row="1" Background="#EEF2FF" BorderBrush="#C7D2FE" BorderThickness="0,0,0,1" Padding="32,12" Visibility="Collapsed">
+            <StackPanel>
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
+                        <TextBlock x:Name="UpdateBannerTitleTextBlock" Text="Update available" FontSize="14" FontWeight="SemiBold" Foreground="#1E1B4B" />
+                        <TextBlock x:Name="UpdateBannerSubtitleTextBlock" Text="" FontSize="12" Foreground="#475569" TextWrapping="Wrap" Margin="0,2,0,0" />
+                    </StackPanel>
+                    <WrapPanel Grid.Column="1" VerticalAlignment="Center">
+                        <Button x:Name="ViewReleaseNotesButton" Style="{StaticResource SecondaryButton}" Content="Release notes" Click="ViewReleaseNotesButton_Click" Padding="12,7" FontSize="12" Margin="0,0,8,0" />
+                        <Button x:Name="InstallUpdateButton" Style="{StaticResource PrimaryButton}" Content="Download &amp; install" Click="InstallUpdateButton_Click" Padding="14,7" FontSize="12" Margin="0,0,8,0" />
+                        <Button x:Name="CancelUpdateButton" Style="{StaticResource SecondaryButton}" Content="Cancel" Click="CancelUpdateButton_Click" Padding="12,7" FontSize="12" Margin="0,0,8,0" Visibility="Collapsed" />
+                        <Button x:Name="DismissUpdateBannerButton" Style="{StaticResource SecondaryButton}" Content="Dismiss" Click="DismissUpdateBannerButton_Click" Padding="12,7" FontSize="12" />
+                    </WrapPanel>
+                </Grid>
+                <StackPanel x:Name="UpdateProgressPanel" Visibility="Collapsed" Margin="0,10,0,0">
+                    <ProgressBar x:Name="UpdateProgressBar" Height="8" Minimum="0" Maximum="100" Value="0" Foreground="{StaticResource AccentBrush}" Background="#DDE3F8" />
+                    <TextBlock x:Name="UpdateProgressTextBlock" Text="" FontSize="11" Foreground="#475569" Margin="0,4,0,0" />
+                </StackPanel>
+            </StackPanel>
+        </Border>
+
         <!-- Main Content Area -->
-        <Grid Grid.Row="1">
+        <Grid Grid.Row="2">
             <!-- PAGE 1: Firmware Installation -->
             <ScrollViewer x:Name="FirmwarePage" VerticalScrollBarVisibility="Auto" Visibility="Visible">
                 <Grid Margin="30,24">
@@ -673,14 +701,14 @@
         </Grid>
 
         <!-- Footer -->
-        <Border Grid.Row="2" BorderBrush="#E2E8F0" BorderThickness="0,1,0,0" Background="White" Padding="30,12">
+        <Border Grid.Row="3" BorderBrush="#E2E8F0" BorderThickness="0,1,0,0" Background="White" Padding="30,12">
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <TextBlock x:Name="FooterNoticeTextBlock" Text="Recovery: if a firmware update fails, reconnect by USB and flash a valid firmware image again." Foreground="{StaticResource MutedBrush}" FontSize="12" />
-                <TextBlock Grid.Column="1" Text="Wobkey Crush 80 Community" Foreground="#94A3B8" FontSize="12" />
+                <TextBlock x:Name="FooterVersionTextBlock" Grid.Column="1" Text="Wobkey Crush 80 Community" Foreground="#94A3B8" FontSize="12" />
             </Grid>
         </Border>
     </Grid>
