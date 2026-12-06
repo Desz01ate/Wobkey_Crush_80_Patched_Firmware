@@ -21,6 +21,9 @@ publish/
 
 # Build output
 /artifacts/
+node_modules/
+host/web/dist/
+host/web/.vite/
 
 # Local developer state and downloaded toolchain
 /.claude/
