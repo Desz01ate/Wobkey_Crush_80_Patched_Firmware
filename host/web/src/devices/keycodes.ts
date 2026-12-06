@@ -425,3 +425,177 @@ export function encodeComboKeycode(baseCode: number, mods: { ctrl?: boolean; shi
   if (mods.gui) mask |= 0x0800;
   return mask | (baseCode & 0xff);
 }
+
+const QMK_MOD_WRAPPERS: Record<string, { bit: number; right: boolean }> = {
+  LCTL: { bit: 0x0100, right: false },
+  C: { bit: 0x0100, right: false },
+  CTRL: { bit: 0x0100, right: false },
+  LCTRL: { bit: 0x0100, right: false },
+  CONTROL: { bit: 0x0100, right: false },
+  LSFT: { bit: 0x0200, right: false },
+  S: { bit: 0x0200, right: false },
+  SHIFT: { bit: 0x0200, right: false },
+  LSHIFT: { bit: 0x0200, right: false },
+  LALT: { bit: 0x0400, right: false },
+  A: { bit: 0x0400, right: false },
+  ALT: { bit: 0x0400, right: false },
+  OPT: { bit: 0x0400, right: false },
+  OPTION: { bit: 0x0400, right: false },
+  LGUI: { bit: 0x0800, right: false },
+  G: { bit: 0x0800, right: false },
+  GUI: { bit: 0x0800, right: false },
+  WIN: { bit: 0x0800, right: false },
+  LWIN: { bit: 0x0800, right: false },
+  CMD: { bit: 0x0800, right: false },
+  LCMD: { bit: 0x0800, right: false },
+  META: { bit: 0x0800, right: false },
+  SUPER: { bit: 0x0800, right: false },
+  RCTL: { bit: 0x0100, right: true },
+  RCTRL: { bit: 0x0100, right: true },
+  RSFT: { bit: 0x0200, right: true },
+  RSHIFT: { bit: 0x0200, right: true },
+  RALT: { bit: 0x0400, right: true },
+  ALTGR: { bit: 0x0400, right: true },
+  RGUI: { bit: 0x0800, right: true },
+  RWIN: { bit: 0x0800, right: true },
+  RCMD: { bit: 0x0800, right: true },
+};
+
+const LAYER_BASES: Record<string, number> = {
+  TO: 0x5200,
+  MO: 0x5220,
+  DF: 0x5240,
+  TG: 0x5260,
+  OSL: 0x5280,
+  TT: 0x52c0,
+};
+
+/**
+ * Resolves a human-readable keycode name, QMK identifier, combo, layer/macro tag,
+ * custom Crush 80 label, hex string, or numeric keycode into a 16-bit QMK keycode.
+ */
+export function resolveKeycodeInput(
+  input: number | string,
+  deviceDef?: ViaDeviceDefinition
+): number | null {
+  if (typeof input === 'number') {
+    return Number.isInteger(input) && input >= 0 && input <= 0xffff ? input : null;
+  }
+
+  const raw = input.trim();
+  if (!raw) return null;
+
+  if (/^0x[0-9a-f]+$/i.test(raw)) {
+    const val = Number.parseInt(raw.slice(2), 16);
+    return val >= 0 && val <= 0xffff ? val : null;
+  }
+
+  if (/^\d+$/.test(raw)) {
+    const val = Number.parseInt(raw, 10);
+    return val >= 0 && val <= 0xffff ? val : null;
+  }
+
+  const upper = raw.toUpperCase();
+
+  // Layer switchers: MO(1), TO(0), TG(2), etc.
+  const layerMatch = /^(TO|MO|DF|TG|OSL|TT)\s*\(\s*(\d+)\s*\)$/i.exec(raw);
+  if (layerMatch) {
+    const base = LAYER_BASES[layerMatch[1].toUpperCase()];
+    const layer = Number.parseInt(layerMatch[2], 10);
+    if (base !== undefined && layer >= 0 && layer < 32) {
+      return base + layer;
+    }
+  }
+
+  // Macros: M0..M31, MACRO(0)
+  const macroMatch = /^(?:M|MACRO)\s*\(?(\d+)\)?$/i.exec(raw);
+  if (macroMatch) {
+    const idx = Number.parseInt(macroMatch[1], 10);
+    if (idx >= 0 && idx < 32) {
+      return 0x7700 + idx;
+    }
+  }
+
+  // CUSTOM(n)
+  const customIdxMatch = /^CUSTOM\s*\(\s*(\d+)\s*\)$/i.exec(raw);
+  if (customIdxMatch) {
+    const idx = Number.parseInt(customIdxMatch[1], 10);
+    const base = deviceDef?.customKeycodeBase ?? 0x7f00;
+    if (idx >= 0 && idx < 64) {
+      return base + idx;
+    }
+  }
+
+  // Device custom keycodes by name / shortName / title
+  if (deviceDef?.customKeycodes.length) {
+    const lower = raw.toLowerCase();
+    const customIdx = deviceDef.customKeycodes.findIndex(
+      (c) =>
+        c.name.toLowerCase() === lower ||
+        c.shortName.toLowerCase() === lower ||
+        c.title.toLowerCase() === lower
+    );
+    if (customIdx >= 0) {
+      return deviceDef.customKeycodeBase + customIdx;
+    }
+  }
+
+  // Nested QMK modifier wrappers: e.g. LCTL(LSFT(KC_ESC))
+  const wrapMatch = /^([A-Z0-9_]+)\((.+)\)$/i.exec(raw);
+  if (wrapMatch) {
+    const modInfo = QMK_MOD_WRAPPERS[wrapMatch[1].toUpperCase()];
+    if (modInfo) {
+      const inner = resolveKeycodeInput(wrapMatch[2], deviceDef);
+      if (inner !== null && (inner & 0xe000) === 0) {
+        return (modInfo.right ? 0x1000 : 0) | modInfo.bit | inner;
+      }
+    }
+  }
+
+  // Human combo syntax: e.g. "Ctrl+Shift+Esc", "Win+L"
+  if (raw.includes('+') && raw.length > 1) {
+    const parts = raw.split('+').map((p) => p.trim()).filter(Boolean);
+    if (parts.length >= 2) {
+      let modMask = 0;
+      let isRight = false;
+      let validMods = true;
+      for (let i = 0; i < parts.length - 1; i++) {
+        const modInfo = QMK_MOD_WRAPPERS[parts[i].toUpperCase()];
+        if (!modInfo) {
+          validMods = false;
+          break;
+        }
+        modMask |= modInfo.bit;
+        if (modInfo.right) isRight = true;
+      }
+      if (validMods) {
+        const base = resolveKeycodeInput(parts[parts.length - 1], deviceDef);
+        if (base !== null && base <= 0xff) {
+          return (isRight ? 0x1000 : 0) | modMask | base;
+        }
+      }
+    }
+  }
+
+  // Basic & RGB keycodes by QMK name, shortLabel, friendlyName, or alias
+  const lower = raw.toLowerCase();
+  for (const k of BASIC_KEYCODES) {
+    if (
+      k.qmkName.toUpperCase() === upper ||
+      k.shortLabel.toLowerCase() === lower ||
+      k.friendlyName.toLowerCase() === lower ||
+      k.aliases?.some((a) => a.toLowerCase() === lower)
+    ) {
+      return k.code;
+    }
+  }
+
+  // Allow common shorthand without KC_ prefix (e.g. "ESC", "CAPS", "MUTE", "SPC", "ENT")
+  if (!upper.startsWith('KC_')) {
+    const withKc = `KC_${upper}`;
+    const found = BASIC_KEYCODES.find((k) => k.qmkName.toUpperCase() === withKc);
+    if (found) return found.code;
+  }
+
+  return null;
+}

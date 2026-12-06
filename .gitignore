@@ -24,6 +24,7 @@ publish/
 node_modules/
 host/web/dist/
 host/web/.vite/
+host/mcp/dist/
 
 # Local developer state and downloaded toolchain
 /.claude/

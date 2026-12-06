@@ -14,6 +14,7 @@ import {
   Activity,
 } from 'lucide-react';
 import { ActiveTab, useApp } from '../state/appStore';
+import { McpBridgePanel } from './McpBridgePanel';
 
 const TABS: Array<{ id: ActiveTab; label: string; icon: React.ReactNode }> = [
   { id: 'keymap', label: 'Keymap', icon: <Keyboard size={15} /> },
@@ -133,6 +134,8 @@ export const TopBar: React.FC = () => {
             {pkrgCaps && <span className="pill accent">PKRG v{pkrgCaps.version}</span>}
           </div>
         )}
+
+        <McpBridgePanel />
 
         <button
           type="button"

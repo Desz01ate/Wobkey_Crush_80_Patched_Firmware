@@ -35,6 +35,9 @@ import {
   ViaBackupRecord,
   validateAndParseViaConfigJson,
 } from '../storage/profileRepository';
+import { McpActivityEntry, BridgeMethod } from '../mcp/bridgeProtocol';
+import { AppBridgeContext, DraftKeyEdit, executeBridgeRequest } from '../mcp/mcpHandler';
+import { BridgeConnectionStatus, McpBridgeClient } from '../mcp/mcpBridgeClient';
 
 export type ActiveTab = 'keymap' | 'lighting' | 'macros' | 'profiles' | 'tester';
 export type ThemeMode = 'dark' | 'light';
@@ -91,6 +94,7 @@ export interface AppContextValue {
   canUndo: boolean;
   canRedo: boolean;
   setDraftKey: (layer: number, row: number, col: number, keycode: number) => void;
+  applyDraftKeyBatch: (edits: DraftKeyEdit[]) => void;
   setDraftMacros: (macros: MacroAction[][]) => void;
   undo: () => void;
   redo: () => void;
@@ -134,12 +138,54 @@ export interface AppContextValue {
   connectWebHid: () => Promise<void>;
   connectWithTransport: (transport: IViaTransport, options?: ConnectOptions) => Promise<void>;
   disconnect: () => Promise<void>;
+
+  mcpEnabled: boolean;
+  setMcpEnabled: (enabled: boolean) => void;
+  mcpBridgeUrl: string;
+  setMcpBridgeUrl: (url: string) => void;
+  mcpBridgeToken: string;
+  setMcpBridgeToken: (token: string) => void;
+  mcpStatus: BridgeConnectionStatus;
+  mcpError: string | null;
+  allowLlmSave: boolean;
+  setAllowLlmSave: (allow: boolean) => void;
+  mcpActivity: McpActivityEntry[];
+  clearMcpActivity: () => void;
+  executeMcpTool: (method: BridgeMethod, params?: Record<string, unknown>) => Promise<unknown>;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
 
 const THEME_STORAGE_KEY = 'crush80_studio_theme';
 const LAYOUT_STORAGE_KEY = 'crush80_studio_layout_options';
+const MCP_ENABLED_KEY = 'crush80_studio_mcp_enabled';
+const MCP_URL_KEY = 'crush80_studio_mcp_url';
+const MCP_TOKEN_KEY = 'crush80_studio_mcp_token';
+const DEFAULT_MCP_URL = 'ws://127.0.0.1:18080';
+
+function loadInitialMcpToken(): string {
+  try {
+    return sessionStorage.getItem(MCP_TOKEN_KEY) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+function loadInitialMcpEnabled(): boolean {
+  try {
+    return localStorage.getItem(MCP_ENABLED_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+function loadInitialMcpUrl(): string {
+  try {
+    return localStorage.getItem(MCP_URL_KEY) || DEFAULT_MCP_URL;
+  } catch {
+    return DEFAULT_MCP_URL;
+  }
+}
 
 function loadInitialTheme(): ThemeMode {
   try {
@@ -221,6 +267,14 @@ export const AppProvider: React.FC<AppProviderProps> = ({ children, repository }
 
   const [saveProgress, setSaveProgress] = useState<ViaOperationProgress | null>(null);
   const [lastSaveResult, setLastSaveResult] = useState<ViaRestoreResult | null>(null);
+
+  const [mcpEnabled, setMcpEnabledState] = useState<boolean>(loadInitialMcpEnabled);
+  const [mcpBridgeUrl, setMcpBridgeUrlState] = useState<string>(loadInitialMcpUrl);
+  const [mcpBridgeToken, setMcpBridgeTokenState] = useState<string>(loadInitialMcpToken);
+  const [mcpStatus, setMcpStatus] = useState<BridgeConnectionStatus>('off');
+  const [mcpError, setMcpError] = useState<string | null>(null);
+  const [allowLlmSave, setAllowLlmSave] = useState<boolean>(false);
+  const [mcpActivity, setMcpActivity] = useState<McpActivityEntry[]>([]);
 
   const oemDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const perKeyPendingRef = useRef<RgbColor[] | null>(null);
@@ -457,6 +511,30 @@ export const AppProvider: React.FC<AppProviderProps> = ({ children, repository }
         setFuture([]);
         const next = cloneKeymap(prev);
         next[layer][idx] = keycode & 0xffff;
+        return next;
+      });
+    },
+    [deviceDef, draftMacros]
+  );
+
+  const applyDraftKeyBatch = useCallback(
+    (edits: DraftKeyEdit[]) => {
+      if (!deviceDef || edits.length === 0) return;
+      setDraftKeymap((prev) => {
+        let changed = false;
+        const next = cloneKeymap(prev);
+        for (const e of edits) {
+          if (!next[e.layer]) continue;
+          const idx = e.row * deviceDef.matrix.cols + e.col;
+          const code = e.keycode & 0xffff;
+          if (idx >= 0 && idx < next[e.layer].length && next[e.layer][idx] !== code) {
+            next[e.layer][idx] = code;
+            changed = true;
+          }
+        }
+        if (!changed) return prev;
+        setPast((p) => [...p.slice(-49), { keymap: cloneKeymap(prev), macros: cloneMacros(draftMacros) }]);
+        setFuture([]);
         return next;
       });
     },
@@ -865,6 +943,140 @@ export const AppProvider: React.FC<AppProviderProps> = ({ children, repository }
 
   const clearLastSaveResult = useCallback(() => setLastSaveResult(null), []);
 
+  const setMcpEnabled = useCallback((enabled: boolean) => {
+    setMcpEnabledState(enabled);
+    try {
+      localStorage.setItem(MCP_ENABLED_KEY, String(enabled));
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const setMcpBridgeUrl = useCallback((url: string) => {
+    const clean = url.trim() || DEFAULT_MCP_URL;
+    setMcpBridgeUrlState(clean);
+    try {
+      localStorage.setItem(MCP_URL_KEY, clean);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const setMcpBridgeToken = useCallback((token: string) => {
+    const clean = token.trim();
+    setMcpBridgeTokenState(clean);
+    try {
+      if (clean) {
+        sessionStorage.setItem(MCP_TOKEN_KEY, clean);
+      } else {
+        sessionStorage.removeItem(MCP_TOKEN_KEY);
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const clearMcpActivity = useCallback(() => setMcpActivity([]), []);
+
+  const appendMcpActivity = useCallback((method: string, summary: string, ok: boolean) => {
+    const entry: McpActivityEntry = {
+      id: `${Date.now()}-${Math.random().toString(16).slice(2, 8)}`,
+      timestamp: new Date().toLocaleTimeString(),
+      method,
+      summary,
+      ok,
+    };
+    setMcpActivity((prev) => [entry, ...prev].slice(0, 15));
+  }, []);
+
+  const bridgeCtx: AppBridgeContext = {
+    connectionStatus,
+    activeTab,
+    transport,
+    deviceDef,
+    capabilities,
+    draftKeymap,
+    savedKeymap,
+    draftMacros,
+    savedMacros,
+    keymapDiffs,
+    macrosDirty,
+    dirtyCount,
+    oemRgb,
+    lightingMode,
+    pkrgCaps,
+    pkrgEnabled,
+    pkrgColors,
+    profiles,
+    allowLlmSave,
+    applyDraftKeyBatch,
+    setDraftMacros,
+    undo,
+    discardDraft,
+    selectOemEffect,
+    updateOemBrightness,
+    updateOemSpeed,
+    updateOemColor,
+    saveOemLighting,
+    applyPerKeyFrame,
+    saveProfileSnapshot,
+    restoreProfileToKeyboard,
+    savePendingChangesToKeyboard,
+  };
+
+  const latestBridgeCtxRef = useRef<AppBridgeContext>(bridgeCtx);
+  latestBridgeCtxRef.current = bridgeCtx;
+
+  const executeMcpTool = useCallback(
+    async (method: BridgeMethod, params: Record<string, unknown> = {}) => {
+      try {
+        const result = await executeBridgeRequest(method, params, latestBridgeCtxRef.current);
+        appendMcpActivity(method, 'OK', true);
+        return result;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        appendMcpActivity(method, msg, false);
+        throw err;
+      }
+    },
+    [appendMcpActivity]
+  );
+
+  const bridgeClientRef = useRef<McpBridgeClient | null>(null);
+  if (!bridgeClientRef.current) {
+    bridgeClientRef.current = new McpBridgeClient({
+      onStatusChange: (status, error) => {
+        setMcpStatus(status);
+        setMcpError(error ?? null);
+      },
+      onRequest: (method, params) => executeMcpTool(method, params),
+      getHelloPayload: () => ({
+        clientVersion: '0.1.0',
+        connected: latestBridgeCtxRef.current.connectionStatus === 'connected',
+        allowLlmSave: latestBridgeCtxRef.current.allowLlmSave,
+        deviceName: latestBridgeCtxRef.current.deviceDef?.name ?? null,
+      }),
+    });
+  }
+
+  useEffect(() => {
+    const client = bridgeClientRef.current;
+    if (!client) return;
+    if (mcpEnabled) {
+      client.connect(mcpBridgeUrl, mcpBridgeToken);
+    } else {
+      client.disconnect();
+      setMcpError(null);
+    }
+    return () => {
+      client.disconnect();
+    };
+  }, [mcpEnabled, mcpBridgeUrl, mcpBridgeToken]);
+
+  useEffect(() => {
+    bridgeClientRef.current?.sendHello();
+  }, [connectionStatus, allowLlmSave, deviceDef]);
+
   const value: AppContextValue = {
     theme,
     toggleTheme,
@@ -893,6 +1105,7 @@ export const AppProvider: React.FC<AppProviderProps> = ({ children, repository }
     canUndo: past.length > 0,
     canRedo: future.length > 0,
     setDraftKey,
+    applyDraftKeyBatch,
     setDraftMacros,
     undo,
     redo,
@@ -932,6 +1145,19 @@ export const AppProvider: React.FC<AppProviderProps> = ({ children, repository }
     connectWebHid,
     connectWithTransport,
     disconnect,
+    mcpEnabled,
+    setMcpEnabled,
+    mcpBridgeUrl,
+    setMcpBridgeUrl,
+    mcpBridgeToken,
+    setMcpBridgeToken,
+    mcpStatus,
+    mcpError,
+    allowLlmSave,
+    setAllowLlmSave,
+    mcpActivity,
+    clearMcpActivity,
+    executeMcpTool,
   };
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
